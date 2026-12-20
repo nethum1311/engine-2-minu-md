@@ -1,0 +1,38 @@
+{
+  "name": "minu-xmd",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "MINU XMD - WhatsApp movie bot with web pairing | DEV BY MINU X TEAM",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@dnuzi/baileys": "latest",
+    "@hiroosy/baileys-lite": "0.3.3",
+    "axios": "^1.7.9",
+    "compression": "^1.7.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "fs-extra": "^11.3.0",
+    "mongodb": "^6.10.0",
+    "pino": "^9.6.0",
+    "protobufjs": "^7.4.1",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.33.5"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "whatsapp",
+    "bot",
+    "movies",
+    "baileys"
+  ],
+  "author": "Minu X Team",
+  "license": "MIT",
+  "optionalDependencies": {
+    "ffmpeg-static": "^5.2.0"
+  }
+}
