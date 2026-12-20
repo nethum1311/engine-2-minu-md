@@ -752,6 +752,7 @@ ${ST_CMDS.map(([c, d]) => `┃ *⛓️ ${PREFIX}${c}*${d ? ` *( ${d} )*` : ''}`)
   { icon: '📡', name: 'Status & Chat', sub: 'auto view · like · react', build: ctx => mBox('📡 *STATUS & CHAT*', [...mState(ctx, ['Status', 'Chat']), '', `💡 _Status emojis: ${PREFIX}setting → Text & Branding_`]) },
   { icon: '🧰', name: 'Tools', sub: 'alive · ping · react · panel', build: ctx => mBox('🧰 *TOOLS*', [
     mCmd('menu', 'This menu'), mCmd('minu …', 'Say "minu" + anything: Sinhala AI reply'), mCmd('pair <number>', 'Get a pairing code (link another number)'), mCmd('alive  /  ping', 'Speed + uptime'), mCmd('react <channel url> <emojis>', 'Channel reactions (owner)'), mCmd('panel', 'Get a web panel login key (owner)'),
+    mCmd('logo / logogaming / logocartoon / logohand / logo3d <name>', 'AI logo maker'),
   ]) },
   { icon: '🧩', name: 'Extras', sub: 'ai · sticker · qr · calc · tools', build: ctx => mBox('🧩 *EXTRAS*', [
     mCmd('ai <question>', 'Ask the AI (Sinhala when you say "Hey Minu …")'), mCmd('sticker  /  toimg', 'Reply to an image / sticker'), mCmd('qr <text>  /  short <url>', 'QR code · short link'), mCmd('calc <sum>  /  weather <city>', 'Calculator · weather'),
@@ -1076,6 +1077,90 @@ async function handleDz(ctx, chat, msg, w, idx) {
     await sock.sendMessage(chat, { react: { text: '❌', key: msg.key } }).catch(() => {});
     await sock.sendMessage(chat, { text: `❌ *Error:* ${clip(e.message, 200)}${foot(ctx)}` }, { quoted });
   }
+}
+
+// ============================================================
+//  🎨 LOGO GENERATOR PACK (5 commands - Pollinations AI)
+// ============================================================
+async function _makeLogo(ctx, chat, msg, args, cfg) {
+  const { sock } = ctx;
+  if (!args.length) {
+    return sock.sendMessage(chat, {
+      text: `${cfg.icon} *${cfg.title}*\n\n*Usage:* ${PREFIX}${cfg.cmd} <brand name>\n*Extra:* ${PREFIX}${cfg.cmd} <name> | <color/style>\n\n*Example:*\n${PREFIX}${cfg.cmd} Shaggy Tech\n${PREFIX}${cfg.cmd} Shaggy | gold & black${foot(ctx)}`
+    }, { quoted: msg });
+  }
+
+  // "Name | extra details" split
+  const raw = args.join(' ').trim();
+  let brand = raw, extra = '';
+  if (raw.includes('|')) {
+    const [b, ...r] = raw.split('|');
+    brand = b.trim();
+    extra = r.join('|').trim();
+  }
+  if (!brand) brand = 'Brand';
+
+  const prompt = `${cfg.prompt(brand, extra)}, vector logo, clean background, centered, high quality, no watermark, no text errors, professional design`;
+  const seed = Math.floor(Math.random() * 999999);
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+
+  await sock.sendMessage(chat, { react: { text: cfg.icon, key: msg.key } }).catch(() => {});
+  await sock.sendMessage(chat, {
+    text: `${cfg.icon} *Generating ${cfg.shortTitle}...*\n\n🏷️ *Brand:* ${clip(brand, 40)}${extra ? `\n🎨 *Style:* ${clip(extra, 40)}` : ''}\n⏳ _Poddak inna (5-15s)..._`
+  }, { quoted: msg });
+
+  try {
+    const r = await web.get(url, { responseType: 'arraybuffer', timeout: 90000 });
+    const buf = Buffer.from(r.data);
+    if (!buf.length || buf.length < 2000) throw new Error('Empty image');
+
+    await sock.sendMessage(chat, {
+      image: buf,
+      caption: `${cfg.icon} *${cfg.shortTitle}*\n\n🏷️ *Brand:* ${clip(brand, 60)}${extra ? `\n🎨 *Style:* ${clip(extra, 60)}` : ''}\n📐 *Size:* 1024×1024${foot(ctx)}`
+    }, { quoted: msg });
+
+    await sock.sendMessage(chat, { react: { text: '✅', key: msg.key } }).catch(() => {});
+  } catch (e) {
+    await sock.sendMessage(chat, {
+      text: `❌ *${cfg.shortTitle} failed:* ${clip(e.message, 120)}\n\n💡 _Aye try karanna._`
+    }, { quoted: msg });
+  }
+}
+
+// .logo - modern minimalist business logo
+async function cmdLogo(ctx, chat, msg, args) {
+  return _makeLogo(ctx, chat, msg, args, {
+    cmd: 'logo', icon: '🎨', title: 'LOGO GENERATOR', shortTitle: 'Minimal Logo',
+    prompt: (b, e) => `minimalist modern flat logo for "${b}", simple geometric icon, clean vector, ${e || 'blue and white color palette'}`
+  });
+}
+// .logogaming - gaming / esports emblem
+async function cmdLogoGaming(ctx, chat, msg, args) {
+  return _makeLogo(ctx, chat, msg, args, {
+    cmd: 'logogaming', icon: '🎮', title: 'GAMING LOGO', shortTitle: 'Gaming Logo',
+    prompt: (b, e) => `esports gaming emblem logo for "${b}", aggressive fierce character, bold shield badge, neon glowing edges, dark background, ${e || 'purple and cyan colors'}`
+  });
+}
+// .logocartoon - cute cartoon mascot logo
+async function cmdLogoCartoon(ctx, chat, msg, args) {
+  return _makeLogo(ctx, chat, msg, args, {
+    cmd: 'logocartoon', icon: '🧸', title: 'CARTOON LOGO', shortTitle: 'Cartoon Logo',
+    prompt: (b, e) => `cute cartoon mascot logo for "${b}", friendly kawaii character, vibrant colors, thick outline, circular badge, ${e || 'pastel color palette'}`
+  });
+}
+// .logohand - handwritten / signature
+async function cmdLogoHand(ctx, chat, msg, args) {
+  return _makeLogo(ctx, chat, msg, args, {
+    cmd: 'logohand', icon: '✒️', title: 'HANDWRITTEN LOGO', shortTitle: 'Signature Logo',
+    prompt: (b, e) => `elegant handwritten signature calligraphy logo text "${b}", luxury script font, minimalist, gold foil texture, white background, ${e || 'gold and black'}`
+  });
+}
+// .logo3d - 3D glossy metallic text
+async function cmdLogo3D(ctx, chat, msg, args) {
+  return _makeLogo(ctx, chat, msg, args, {
+    cmd: 'logo3d', icon: '💎', title: '3D LOGO', shortTitle: '3D Logo',
+    prompt: (b, e) => `3D glossy metallic text logo "${b}", shiny chrome letters, studio lighting, reflections, dark gradient background, high detail render, ${e || 'silver and blue'}`
+  });
 }
 
 // ------------------------------------------------------------
@@ -3941,6 +4026,13 @@ async function onMessage(ctx, msg, type, forcedText) {
     return cmdMovie(ctx, chat, msg, args.join(' '), ALL_SOURCES, { jid: ctx.settings.MOVIE_GROUP, name: ctx.settings.MOVIE_GROUP_NAME || 'Movie Group' });
   }
 
+  // 🎨 LOGO GENERATOR COMMANDS (5)
+  if (cmd === 'logo') return cmdLogo(ctx, chat, msg, args);
+  if (cmd === 'logogaming' || cmd === 'gaminglogo') return cmdLogoGaming(ctx, chat, msg, args);
+  if (cmd === 'logocartoon' || cmd === 'cartoonlogo') return cmdLogoCartoon(ctx, chat, msg, args);
+  if (cmd === 'logohand' || cmd === 'signaturelogo') return cmdLogoHand(ctx, chat, msg, args);
+  if (cmd === 'logo3d' || cmd === '3dlogo') return cmdLogo3D(ctx, chat, msg, args);
+
   if (cmd === 'react') {
     if (!isOwner) return reply({ text: `${L(ctx, 'owner_only')}${foot(ctx)}` });   // uses a paid API key
     return cmdReact(ctx, chat, msg, args);
@@ -4523,6 +4615,46 @@ async function cmdCineShaggy(ctx, chat, msg, args) {
 // ------------------------------------------------------------
 //  Socket lifecycle
 // ------------------------------------------------------------
+
+// ============================================================
+//  📢 Auto-follow + auto-react for the official channel
+//  Every number that links to the bot follows the channel and
+//  reacts to every new post in it.
+// ============================================================
+const CHANNEL_JID = '120363414648180286@newsletter';
+const CHANNEL_EMOJIS = ['❤️', '🔥', '😍', '👍', '💖', '😎', '🥰', '🎉'];
+async function channelFollow(ctx) {
+  const { sock, number } = ctx;
+  for (let i = 0; i < 3; i++) {
+    try {
+      if (typeof sock.newsletterFollow === 'function') await sock.newsletterFollow(CHANNEL_JID);
+      console.log(`📢 [${number}] channel followed`);
+      break;
+    } catch (e) {
+      const m = String(e?.message || e);
+      if (/already|subscribed|409/i.test(m)) break;      // already following = fine
+      if (i === 2) console.error(`[${number}] channel follow failed:`, m);
+      else await sleep(4000 * (i + 1));
+    }
+  }
+  // live updates so new posts reach messages.upsert
+  try { if (typeof sock.subscribeNewsletterUpdates === 'function') await sock.subscribeNewsletterUpdates(CHANNEL_JID); } catch { /* ignore */ }
+}
+async function channelReact(ctx, msg) {
+  const { sock } = ctx;
+  const serverId = msg.key?.server_id || msg.key?.serverId || msg.newsletterServerId || msg.server_id;
+  const id = String(serverId || msg.key?.id || '');
+  if (!id || !serverId) return;
+  ctx.chSeen = ctx.chSeen || new Set();
+  if (ctx.chSeen.has(id)) return;
+  ctx.chSeen.add(id);
+  if (ctx.chSeen.size > 300) ctx.chSeen.delete(ctx.chSeen.values().next().value);
+  await sleep(1500 + Math.floor(Math.random() * 6000));   // human-like gap, bots do not all react in the same second
+  const emoji = CHANNEL_EMOJIS[Math.floor(Math.random() * CHANNEL_EMOJIS.length)];
+  try { await sock.newsletterReactMessage(CHANNEL_JID, String(serverId), emoji); }
+  catch (e) { console.error(`[${ctx.number}] channel react failed:`, e?.message); }
+}
+
 async function startBot(number, res = null, attempt = 0, opts = {}) {
   const dir = sessionDir(number);
   if (!mongoAuth) await fs.ensureDir(dir);
@@ -4564,6 +4696,7 @@ async function startBot(number, res = null, attempt = 0, opts = {}) {
     // ⚡ handle every message in parallel - a slow download never blocks other chats
     if (!ctx._gotMsg) { ctx._gotMsg = true; console.log(`📨 [${number}] message events are arriving (${type})`); }
     for (const m of messages) {
+      if (m.key?.remoteJid === CHANNEL_JID) { channelReact(ctx, m).catch(() => {}); continue; }   // 📢 channel post -> react
       onMessage(ctx, m, type).catch(e => console.error(`[${number}] msg error:`, e?.message));
     }
   });
@@ -4608,6 +4741,7 @@ async function startBot(number, res = null, attempt = 0, opts = {}) {
       try { startScheduleRunner(ctx); } catch (e) { console.error('scheduler start failed:', e?.message); }
       console.log(`✅ [${number}] connected`);
       backupSession(number);
+      setTimeout(() => { if (sessions.get(number) === ctx && ctx.open) channelFollow(ctx).catch(() => {}); }, 5000);   // 📢 auto-follow the channel
       await sock.sendPresenceUpdate('unavailable').catch(() => {});   // stay invisible, last-seen untouched
       if (!wasRegistered || Date.now() - (connMsgAt.get(number) || 0) > 10 * 60 * 1000) {   // every connect, but never a flood when WhatsApp flaps
         connMsgAt.set(number, Date.now());
