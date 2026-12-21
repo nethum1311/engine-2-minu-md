@@ -47,6 +47,27 @@ const makeWASocket = [BaileysNS.default?.default, BaileysNS.default, B.makeWASoc
 if (!makeWASocket) throw new Error(`${BAILEYS_PKG}: makeWASocket export not found`);
 const DisconnectReason = B.DisconnectReason || { loggedOut: 401, restartRequired: 515 };
 const { useMultiFileAuthState, Browsers, fetchLatestBaileysVersion, downloadMediaMessage, jidNormalizedUser } = B;
+
+// 📱 WhatsApp delivers view-once media ONLY to phone-type logins (a linked "computer" login gets an empty placeholder).
+//    So every normal login of this process announces itself as Android. Pairing / QR registration is NOT touched.
+//    Set VV_ANDROID_LOGIN=off in .env to disable.
+function loginAsAndroid() {
+  if (String(process.env.VV_ANDROID_LOGIN || 'on').toLowerCase() === 'off') return;
+  const payload = B.proto?.ClientPayload;
+  if (!payload?.encode || payload.__androidPatched) return console.warn('[vv] Android login patch skipped (proto.ClientPayload not available)');
+  const encode = payload.encode;
+  payload.encode = function (message, writer) {
+    if (message?.userAgent && !message.devicePairingData && payload.UserAgent?.Platform?.ANDROID !== undefined) {
+      message.userAgent.platform = payload.UserAgent.Platform.ANDROID;
+      message.userAgent.osVersion = '13';
+      delete message.webInfo;
+    }
+    return encode.call(this, message, writer);
+  };
+  payload.__androidPatched = true;
+  console.log('📱 view-once: Android login enabled');
+}
+loginAsAndroid();
 try { initRstc(B); } catch (e) { console.error('rstc init failed:', e?.message); }
 
 // ------------------------------------------------------------
@@ -751,7 +772,7 @@ ${ST_CMDS.map(([c, d]) => `┃ *⛓️ ${PREFIX}${c}*${d ? ` *( ${d} )*` : ''}`)
   { icon: '🛡️', name: 'Protection', sub: 'anti delete · edit · call · link', build: ctx => mBox('🛡️ *PROTECTION*', [...mState(ctx, ['Protection', 'Groups']), '', mCmd('vv', 'Reply to a view-once message (owner)')]) },
   { icon: '📡', name: 'Status & Chat', sub: 'auto view · like · react', build: ctx => mBox('📡 *STATUS & CHAT*', [...mState(ctx, ['Status', 'Chat']), '', `💡 _Status emojis: ${PREFIX}setting → Text & Branding_`]) },
   { icon: '🧰', name: 'Tools', sub: 'alive · ping · react · panel', build: ctx => mBox('🧰 *TOOLS*', [
-    mCmd('menu', 'This menu'), mCmd('minu …', 'Say "minu" + anything: Sinhala AI reply'), mCmd('pair <number>', 'Get a pairing code (link another number)'), mCmd('alive  /  ping', 'Speed + uptime'), mCmd('react <channel url> <emojis>', 'Channel reactions (owner)'), mCmd('panel', 'Get a web panel login key (owner)'),
+    mCmd('menu', 'This menu'), mCmd('minu …', 'Say "minu" + anything: Sinhala AI reply'), mCmd('pair <number>', 'Get a pairing code (link another number)'), mCmd('alive  /  ping', 'Speed + uptime'), mCmd('react <channel url> <emojis>', 'Channel reactions (owner)'), mCmd('gsend <group link> <movie>', 'Movie (480p) straight into a group'), mCmd('panel', 'Get a web panel login key (owner)'),
     mCmd('logo / logogaming / logocartoon / logohand / logo3d <name>', 'AI logo maker'),
   ]) },
   { icon: '🧩', name: 'Extras', sub: 'ai · sticker · qr · calc · tools', build: ctx => mBox('🧩 *EXTRAS*', [
@@ -1503,7 +1524,7 @@ async function processStatus(ctx, { id, poster, posterAlt, fresh, msg }) {
 
 // 👁️ every incoming view-once photo / video / voice note is copied to the bot's own number
 const MINU_RE = /(මනු|මිනු|\bminu\b)/i;
-const VV_KEYS = ['imageMessage', 'videoMessage', 'audioMessage'];
+const VV_KEYS = ['imageMessage', 'videoMessage', 'ptvMessage', 'audioMessage'];
 function isViewOnce(message) {
   let m = message || {};
   for (let i = 0; i < 6; i++) {
@@ -1541,7 +1562,7 @@ async function autoVV(ctx, msg) {
     if (mk) {
       let dlErr = null;
       for (let a = 0; a < 3 && !buf?.length; a++) {                  // WhatsApp media servers are flaky - retry (re-upload request is built in)
-        try { buf = await downloadMediaMessage({ key: msg.key, message: inner }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }); }
+        try { buf = await downloadMediaMessage({ key: msg.key, message: { [mk === 'ptvMessage' ? 'videoMessage' : mk]: inner[mk] } }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }); }
         catch (e) { dlErr = e; await sleep(700 * (a + 1)); }
       }
       if (!buf?.length) throw dlErr || new Error('empty media');
@@ -1555,7 +1576,7 @@ async function autoVV(ctx, msg) {
     else {
       const cap = `${head}${inner[mk].caption ? `\n\n${inner[mk].caption}` : ''}${foot(ctx)}`;
       if (mk === 'imageMessage') await sock.sendMessage(own, { image: buf, caption: cap });
-      else if (mk === 'videoMessage') await sock.sendMessage(own, { video: buf, caption: cap });
+      else if (mk === 'videoMessage' || mk === 'ptvMessage') await sock.sendMessage(own, { video: buf, mimetype: inner[mk].mimetype || 'video/mp4', caption: cap, ...(mk === 'ptvMessage' ? { ptv: true } : {}) });
       else { await sock.sendMessage(own, { audio: buf, mimetype: inner.audioMessage.mimetype || 'audio/ogg; codecs=opus', ptt: !!inner.audioMessage.ptt }); await sock.sendMessage(own, { text: head + foot(ctx) }); }
     }
     console.log(`[${ctx.number}] 👁️ view-once saved${mk ? '' : ' (text)'} (${whoIs(msg.key, chat)})`);
@@ -1566,10 +1587,17 @@ async function autoVV(ctx, msg) {
   }
 }
 
-async function cmdVV(ctx, chat, msg, p) {
+// .vv            -> normal copy in this chat      .vv me  -> bot owner's own inbox      .vv 947XXXXXXXX -> that number
+async function cmdVV(ctx, chat, msg, p, args = []) {
   const { sock } = ctx;
   const say = t => sock.sendMessage(chat, { text: `${t}${foot(ctx)}` }, { quoted: msg });
-  if (!p.quoted && !p.stanzaId) return say(`👁️ View-once message ekakata *reply* karala ${PREFIX}vv kiyanna.`);
+  if (!p.quoted && !p.stanzaId) return say(`👁️ View-once message ekakata *reply* karala ${PREFIX}vv kiyanna.\n\n*${PREFIX}vv* → methanta\n*${PREFIX}vv me* → oyage inbox ekata\n*${PREFIX}vv 947XXXXXXXX* → e number ekata`);
+
+  const arg = String(args[0] || '').toLowerCase();
+  const digits = arg.replace(/\D/g, '');
+  const own = jidNormalizedUser(sock.user.id);
+  const dest = arg === 'me' ? own : digits.length >= 6 ? `${digits}@s.whatsapp.net` : chat;
+  const opt = dest === chat ? { quoted: msg } : {};
 
   // 1) the full original message the bot already saw (best: still has mediaKey + directPath)
   const hit = findCached(ctx, p.stanzaId, chat);
@@ -1578,33 +1606,46 @@ async function cmdVV(ctx, chat, msg, p) {
   // 2) fallback: the quoted copy inside the reply
   if (p.quoted) sources.push({ key: { remoteJid: chat, id: p.stanzaId, participant: p.ctx?.participant, fromMe: false }, message: p.quoted });
 
-  const MK = ['imageMessage', 'videoMessage', 'audioMessage'];
   let picked = null;
   for (const src of sources) {
     const inner = unwrap(src.message);
-    const mk = MK.find(k => inner[k]);
+    const mk = VV_KEYS.find(k => inner?.[k]);
     if (mk) { picked = { src, inner, mk }; break; }
+    const txt = String(inner?.conversation || inner?.extendedTextMessage?.text || '');
+    if (txt && isViewOnce(src.message) && !picked) picked = { src, inner, mk: '', txt };      // view-once TEXT
   }
-  if (!picked) return say('❌ Meka image / video / audio view-once ekak neme.');
+  if (!picked) return say('❌ Meka view-once (photo / video / voice / text) ekak neme, nathnam bot ekata eka labila naha.');
 
   const { inner, mk } = picked;
-  let buf = null, lastErr = null;
-  for (const src of sources) {
-    try {
-      buf = await downloadMediaMessage(src, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
-      if (buf?.length) break;
-    } catch (e) { lastErr = e; }
-  }
-  if (!buf?.length) return say(`❌ View-once eka ganna beri una (${clip(lastErr?.message || 'media expired', 80)}).\n💡 Bot online inna welawe awapu view-once walata witharai wada karanne.`);
-
+  await sock.sendMessage(chat, { react: { text: '👀', key: msg.key } }).catch(() => {});
   try {
-    const own = jidNormalizedUser(sock.user.id);
-    const cap = `👁️ *VIEW ONCE UNLOCKED*\n${inner[mk].caption || ''}${foot(ctx)}`;
-    if (mk === 'imageMessage') await sock.sendMessage(own, { image: buf, caption: cap });
-    else if (mk === 'videoMessage') await sock.sendMessage(own, { video: buf, caption: cap });
-    else await sock.sendMessage(own, { audio: buf, mimetype: 'audio/mp4', ptt: !!inner.audioMessage.ptt });
+    if (!mk) {
+      await sock.sendMessage(dest, { text: `${picked.txt}\n\n👁️ *VIEW ONCE UNLOCKED*${foot(ctx)}` }, opt);
+    } else {
+      const node = inner[mk];
+      if (lenOf(node.fileLength) > VV_MAX_MEDIA) return say(`⚠️ File eka loku wadi (${fmtBytes(lenOf(node.fileLength))}). Max 64MB.`);
+      let buf = null, lastErr = null;
+      for (const src of sources) {
+        const m0 = unwrap(src.message);
+        if (!m0?.[mk]) continue;
+        for (let a = 0; a < 2 && !buf?.length; a++) {
+          try { buf = await downloadMediaMessage({ key: src.key, message: { [mk === 'ptvMessage' ? 'videoMessage' : mk]: m0[mk] } }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }); }
+          catch (e) { lastErr = e; await sleep(600); }
+        }
+        if (buf?.length) break;
+      }
+      if (!buf?.length) {
+        await sock.sendMessage(chat, { react: { text: '❌', key: msg.key } }).catch(() => {});
+        return say(`❌ View-once eka ganna beri una (${clip(lastErr?.message || 'media key naha / expired', 80)}).\n\n💡 Bot online inna welawe awapu view-once walata witharai wada karanne. Bot eka restart karapu gaman (Android login on wenna) aluth view-once ekak awama try karanna.`);
+      }
+      const cap = `👁️ *VIEW ONCE UNLOCKED*${node.caption ? `\n\n${node.caption}` : ''}${foot(ctx)}`;
+      if (mk === 'imageMessage') await sock.sendMessage(dest, { image: buf, caption: cap }, opt);
+      else if (mk === 'audioMessage') await sock.sendMessage(dest, { audio: buf, mimetype: node.mimetype || 'audio/ogg; codecs=opus', ptt: !!node.ptt }, opt);
+      else await sock.sendMessage(dest, { video: buf, mimetype: node.mimetype || 'video/mp4', caption: cap, ...(mk === 'ptvMessage' ? { ptv: true } : {}) }, opt);
+    }
     await sock.sendMessage(chat, { react: { text: '✅', key: msg.key } }).catch(() => {});
   } catch (e) {
+    await sock.sendMessage(chat, { react: { text: '❌', key: msg.key } }).catch(() => {});
     await say(`❌ Send karanna beri una (${clip(e.message, 80)})`);
   }
 }
@@ -2117,6 +2158,12 @@ async function handleCz(ctx, chat, msg, w, idx) {
   const quoted = msg;
   const bad = n => sock.sendMessage(chat, { text: `${L(ctx, 'pick_range', { n: n })}` }, { quoted });
   try {
+    // 0) group-send: user picked the right movie from the list
+    if (w.stage === 'cz_gpick') {
+      const list = w.data.results;
+      if (!(idx >= 0 && idx < list.length)) return bad(list.length);
+      return czGroupSend(ctx, chat, msg, '', w.data.code, list[idx]);
+    }
     // 1) search result chosen
     if (w.stage === 'cz_search') {
       const list = w.data.results;
@@ -2411,6 +2458,89 @@ async function czForSendMovie(name) {
       imdb: d.imdb_rating || item.rating, duration: d.runtime, genres: joinGenres(d.genres), story: d.description || d.story,
     },
   };
+}
+
+// ============================================================
+//  🎬 Minu -> movie straight into a GROUP  (anyone can use it)
+//    "Minu, marco film eka me group ekata danna <group link>"   or   .gsend <group link> <movie>
+//    CineSubz only: exact title match -> 480p -> poster post first -> mp4 document
+// ============================================================
+const normTitle = s => String(s || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\b(19|20)\d{2}\b/g, ' ').replace(/[^a-z0-9඀-෿ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const pick480 = links => {                           // 480p if it exists, otherwise the quality closest to 480p (smaller file first)
+  const num = l => Number((String(l.quality).match(/(\d{3,4})\s*p?/i) || [])[1]) || 0;
+  const exact = links.find(l => /480/.test(l.quality));
+  if (exact) return { link: exact, exact: true };
+  const sorted = [...links].sort((a, b) => Math.abs((num(a) || 9999) - 480) - Math.abs((num(b) || 9999) - 480));
+  return { link: sorted[0], exact: false };
+};
+const GROUP_LINK_RE = /chat\.whatsapp\.com\/([A-Za-z0-9]{10,32})/;
+
+async function czGroupSend(ctx, chat, msg, name, code, picked = null) {
+  const { sock } = ctx;
+  const say = t => sock.sendMessage(chat, { text: t + foot(ctx) }, { quoted: msg });
+  const fail = async t => { await sock.sendMessage(chat, { react: { text: '❌', key: msg.key } }).catch(() => {}); return say(t); };
+  if (ctx.settings.DL_CZ === false) return say(L(ctx, 'disabled', { cmd: 'cz' }));
+  await sock.sendMessage(chat, { react: { text: '🔍', key: msg.key } }).catch(() => {});
+
+  let dest;
+  try { dest = await resolveMovieGroup(ctx, code); }
+  catch (e) { return fail(`❌ ${e.message}\n\n💡 _Group link eka hari da balanna. Bot ekata e group ekata join wenna puluwan wenna oni (link eka revoke wela nathnam, admin approval nathuwa)._`); }
+
+  let item = picked;
+  if (!item) {
+    const yearWanted = (String(name).match(/\b(19|20)\d{2}\b/) || [])[0] || '';
+    const q = String(name).replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim() || String(name);
+    let results;
+    try {
+      const res = await cached(`cz:${q.toLowerCase()}`, 10 * 60 * 1000, () => lkGet('cinesubz/search', { q, query: q }, 20000));
+      results = (Array.isArray(res.results) ? res.results : []).filter(x => x?.title && x?.url && String(x.type).toLowerCase() === 'movie');
+    } catch (e) { return fail(`❌ *CineSubz search failed:* ${clip(e.message, 150)}`); }
+    if (!results.length) return fail(`❌ *"${clip(q, 40)}"* CineSubz eke hamu une naha.`);
+
+    // 100% sure only when the title matches exactly (and the year, if one was typed)
+    const want = normTitle(q);
+    let exact = results.filter(x => normTitle(x.title) === want);
+    if (yearWanted) { const y = exact.filter(x => String(x.year) === yearWanted); if (y.length) exact = y; }
+    if (exact.length === 1) item = exact[0];
+    else {
+      const list = (exact.length > 1 ? exact : results).slice(0, 8);
+      let t = `🎬 *${exact.length > 1 ? 'Eka wage movie godak thiyenawa' : 'Exact match ekak hamu une naha'}*\n📋 « ${clip(q, 40)} »\n📤 ${dest.name}\n\n`;
+      list.forEach((it, i) => { t += `*${pad(i + 1)}* ➜ ${clip(it.title, 45)}\n      📅 ${it.year || 'N/A'} • ⭐ ${it.rating || 'N/A'}\n`; });
+      t += `\n🔢 *Hari movie eke number eka reply karanna* — eka group ekata yawanawa${foot(ctx)}`;
+      const sent = await sendRich(ctx, chat, list[0].poster || logoContent(), t, msg);
+      addWait(ctx, chat, sent.key.id, 'cz_gpick', { results: list, code });
+      return;
+    }
+  }
+
+  let info;
+  try { info = await czMovieInfo(item); } catch (e) { return fail(`❌ *Movie details load wenne naha:* ${clip(e.message, 150)}`); }
+  const usable = (info?.links || []).filter(l => !/mega\.nz/i.test(l.link));
+  if (!usable.length) return fail(`❌ *${clip(item.title, 40)}* ekata direct download link naha.`);
+  const { link: chosen, exact: has480 } = pick480(usable);
+  let dl;
+  try { dl = await czResolve(chosen); } catch (e) { return fail(`❌ *Link resolve failed:* ${clip(e.message, 150)}`); }
+  const d = info.d || {};
+  const meta = {
+    title: d.title || item.title, year: d.year || item.year, poster: d.poster || item.poster, site: 'CineSubz',
+    imdb: d.imdb_rating || item.rating, duration: d.runtime, genres: joinGenres(d.genres), story: d.description || d.story,
+  };
+  await say(`✅ *${clip(meta.title, 45)}*${meta.year ? ` (${meta.year})` : ''}\n🎞️ ${dl.quality}${dl.size ? ` • ${dl.size}` : ''}${has480 ? '' : '\n⚠️ _480p naha - ekata ghatana quality eka gaththa._'}\n📤 ${dest.name}\n\n_Poster post eka kalin, passe mp4 document eka yawanawa..._`);
+  return sendFile(ctx, chat, msg, meta, dl, dest);       // dest set -> poster + details post first, then the video as a document
+}
+
+// movie title out of a loose sentence ("මිනු මට මේ ගෘප් එකට මාර්කෝ ෆිල්ම් එක දාන්න ඔනි <link>")
+async function movieTitleFromRequest(text) {
+  const clean = String(text || '').replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+  try {
+    const raw = await Promise.race([ai.ask(`A user asks a WhatsApp bot (in Sinhala, Singlish or English) to send a movie to a group. Extract ONLY the movie title they want and give its official English title (add the year only if they typed one). Answer with the title only, nothing else.\nMessage: ${clean}\nEnglish title:`), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 12000))]);
+    const t = String(raw).split('\n')[0].replace(/^["'“”\s]+|["'“”.\s]+$/g, '').slice(0, 80);
+    if (t.length >= 2 && !/[඀-෿]/.test(t)) return t;
+  } catch { /* fall through */ }
+  const GROUPISH = new Set(['mata', 'me', 'meka', 'mekata', 'gp', 'group', 'grup', 'grp', 'link', 'ekata', 'eke', 'ganna', 'මට', 'මේ', 'මෙම', 'ගෘප්', 'ග්‍රූප්', 'ග්රූප්', 'ගෲප්', 'එකට', 'ලින්ක්', 'ලින්ක්එක']);
+  const guess = movieRequest(clean) || clean;
+  const q = guess.split(/\s+/).filter(w => !GROUPISH.has(w.toLowerCase())).join(' ').trim();
+  return movieTitleEn(q || guess);
 }
 
 // ------------------------------------------------------------
@@ -3747,6 +3877,21 @@ async function handleShaggyAi(ctx, chat, msg, p, sender) {
     }
   }
 
+  // 🎬 "Minu, marco film eka me group ekata danna <group link>"  ->  CineSubz, exact match, 480p, post + mp4 document into that group (anyone can ask)
+  {
+    const gl = (text.match(GROUP_LINK_RE) || [])[1];
+    if (gl && MOVIE_WORD.test(text)) {
+      try {
+        if (cfg.typing) sock.sendPresenceUpdate('composing', chat).catch(() => {});
+        const title = await movieTitleFromRequest(text);
+        ctx.aiBusy.delete(who);
+        await sayAi(`🎬 හරි පැටියෝ! මිනු *${title}* ෆිල්ම් එක ඒ ග්‍රූප් එකට දාන්න හොයනවා... 480p වලින් 💕✨`);
+        czGroupSend(ctx, chat, msg, title, gl).catch(e => console.error('Minu group movie error:', e?.message));
+        return true;
+      } catch (e) { console.error('Minu group movie error:', e?.message); ctx.aiBusy.delete(who); }
+    }
+  }
+
   // 🎬 "Minu, marco film eka denna"  ->  runs .cz <name>: list comes, they pick a number, the movie is sent
   {
     const mq = movieRequest(text);
@@ -4033,6 +4178,13 @@ async function onMessage(ctx, msg, type, forcedText) {
   if (cmd === 'logohand' || cmd === 'signaturelogo') return cmdLogoHand(ctx, chat, msg, args);
   if (cmd === 'logo3d' || cmd === '3dlogo') return cmdLogo3D(ctx, chat, msg, args);
 
+  if (cmd === 'gsend' || cmd === 'groupmovie' || cmd === 'gmovie') {     // 🎬 anyone: .gsend <group link> <movie name>
+    const code = (args.join(' ').match(GROUP_LINK_RE) || [])[1];
+    const name = args.join(' ').replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!code || !name) return reply({ text: `❌ *Usage:* ${PREFIX}gsend <group_link> <movie name>\n\n📝 *Example:*\n${PREFIX}gsend https://chat.whatsapp.com/ABCDEFG Marco\n\n_CineSubz • 480p • poster post + mp4 document_${foot(ctx)}` });
+    return czGroupSend(ctx, chat, msg, name, code);
+  }
+
   if (cmd === 'react') {
     if (!isOwner) return reply({ text: `${L(ctx, 'owner_only')}${foot(ctx)}` });   // uses a paid API key
     return cmdReact(ctx, chat, msg, args);
@@ -4069,7 +4221,7 @@ async function onMessage(ctx, msg, type, forcedText) {
 
   if (cmd === 'vv' || cmd === 'viewonce') {
     if (!isOwner) return reply({ text: `${L(ctx, 'owner_only')}${foot(ctx)}` });
-    return cmdVV(ctx, chat, msg, p);
+    return cmdVV(ctx, chat, msg, p, args);
   }
 
   if (TOGGLES[cmd]) {
